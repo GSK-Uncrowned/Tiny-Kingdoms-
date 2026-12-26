@@ -1,0 +1,6 @@
+{
+  "name": "Tiny Kingdoms",
+  "description": "Command a glossy toy army in Tiny Kingdoms! Build your corner fortress, hold the Golden Hill for 2x gold, time your Gate pushes, and crush rival keeps in a 2-4 player 3D strategy battler.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

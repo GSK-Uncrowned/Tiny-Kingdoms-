@@ -1,0 +1,38 @@
+{
+  "id": "/",
+  "name": "Tiny Kingdoms",
+  "short_name": "TinyKingdoms",
+  "description": "Command a glossy toy army in Tiny Kingdoms! Build your corner fortress, hold the Golden Hill for 2x gold, time your Gate pushes, and crush rival keeps in a 2–4 player 3D strategy battler.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "orientation": "any",
+  "theme_color": "#3B82F6",
+  "background_color": "#3B82F6",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
