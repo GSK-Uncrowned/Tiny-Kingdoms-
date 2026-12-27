@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TabletopCameraController } from './camera';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   BUILDING_DEFS,
@@ -39,7 +39,6 @@ import {
   createUnitMesh,
 } from './models';
 import { toyAudio } from './audio';
-import { mergeStaticMeshes } from './mergeStatic';
 
 export type AppScreenMode = 'title' | 'playing' | 'paused' | 'gameover';
 
@@ -86,16 +85,13 @@ export class ToyBoxSceneController {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
-  private controls: OrbitControls;
+  private cameraRig: TabletopCameraController;
   private isSoftwareGl: boolean;
+  private isTouchOrSmall: boolean;
   private sim: ToyBoxSimulation;
 
   private mats: ToyMaterials;
   private diorama: DioramaHandles | null = null;
-  private mergedGeos: THREE.BufferGeometry[] = [];
-  private statsEl: HTMLDivElement;
-  private statsFrames = 0;
-  private statsSince = 0;
   private buildingMeshes = new Map<number, THREE.Group>();
   private unitMeshes = new Map<number, THREE.Group>();
   private projectileMeshes = new Map<number, THREE.Mesh>();
@@ -133,7 +129,6 @@ export class ToyBoxSceneController {
   private lastFrameTime = 0;
   private snapshotAccum = 0;
   private tourAngle = 0.65;
-  private cameraTransition = false;
   private desiredCamPos = new THREE.Vector3(0, 36, 40);
   private desiredTarget = new THREE.Vector3(0, 0.5, 0);
   private disposed = false;
@@ -142,9 +137,12 @@ export class ToyBoxSceneController {
   private canvasH = 720;
   private shakeIntensity = 0;
   private readyFired = false;
-  private lastCamReportPos = new THREE.Vector3();
-  private lastCamReportTarget = new THREE.Vector3();
+  private lastPopupsEmpty = true;
   private selectedPadPos: { x: number; z: number } | null = null;
+  private shakeOffset = new THREE.Vector3();
+  private shadowFrameCounter = 0;
+  private popupLayerEl: HTMLDivElement;
+  private popupNodes = new Map<number, HTMLDivElement>();
 
   // Shared projectile geometries & mats
   private projGeos: Record<string, THREE.BufferGeometry>;
@@ -175,9 +173,15 @@ export class ToyBoxSceneController {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.94;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
+    this.isTouchOrSmall =
+      (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+      Math.min(window.innerWidth, window.innerHeight) < 900;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.isTouchOrSmall ? 1.25 : 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // Update shadow map explicitly on scene changes & throttled War ticks (zero wasted redraws while panning!)
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
 
     const rect = container.getBoundingClientRect();
     this.canvasW = Math.max(300, rect.width || window.innerWidth);
@@ -189,17 +193,19 @@ export class ToyBoxSceneController {
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
-    // Temporary performance counter (FPS and draw calls)
-    this.statsEl = document.createElement('div');
-    this.statsEl.style.cssText =
-      'position:absolute;left:8px;top:50%;z-index:50;padding:4px 8px;border-radius:6px;' +
-      'background:rgba(0,0,0,.65);color:#fff;font:12px monospace;pointer-events:none';
-    container.appendChild(this.statsEl);
+    // Lightweight pooled DOM layer for world-space +gold/CROWN badges (zero 60Hz React re-renders!)
+    this.popupLayerEl = document.createElement('div');
+    this.popupLayerEl.style.position = 'absolute';
+    this.popupLayerEl.style.inset = '0';
+    this.popupLayerEl.style.pointerEvents = 'none';
+    this.popupLayerEl.style.overflow = 'hidden';
+    this.popupLayerEl.style.zIndex = '5';
+    container.appendChild(this.popupLayerEl);
 
     // Scene & crisp sunlit mountain-valley sky + gentle aerial fog
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xd1e5f5);
-    this.scene.fog = new THREE.Fog(0xd1e5f5, 86, 174);
+    this.scene.fog = new THREE.Fog(0xd1e5f5, 76, 152);
 
     // Zero-dependency studio reflections via RoomEnvironment (gives glossy plastic roofs crisp speculars!)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -209,31 +215,24 @@ export class ToyBoxSceneController {
 
     // Isometric-feel Perspective Camera (aspect-aware FOV for mobile portrait!)
     const aspect = this.canvasW / this.canvasH;
-    this.camera = new THREE.PerspectiveCamera(aspect < 0.85 ? 54 : 38, aspect, 0.5, 300);
-    this.camera.position.set(34, 44, 52);
+    this.camera = new THREE.PerspectiveCamera(aspect < 0.85 ? 56 : 38, aspect, 0.5, 280);
+    this.camera.position.set(28, 38, 38);
 
-    // Touch-friendly Orbit/Pan/Zoom controls clamped inside the mountain-framed valley
-    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.07;
-    this.controls.screenSpacePanning = false;
-    this.controls.minDistance = 16;
-    this.controls.maxDistance = 104;
-    this.controls.minPolarAngle = 0.35;
-    this.controls.maxPolarAngle = Math.PI * 0.43;
-    this.controls.target.set(0, 0.6, 0);
-    this.controls.addEventListener('start', () => {
-      this.cameraTransition = false;
-      this.lastCamReportPos.copy(this.camera.position);
-      this.lastCamReportTarget.copy(this.controls.target);
-    });
-    this.controls.addEventListener('change', () => {
-      if (this.appMode !== 'playing' || !this.sim.isPractice) return;
-      const movedCam = this.camera.position.distanceTo(this.lastCamReportPos);
-      const movedTarget = this.controls.target.distanceTo(this.lastCamReportTarget);
-      if (movedCam > 1.2 || movedTarget > 0.8) {
-        this.callbacks.onPracticeAction?.({ type: 'camera_moved' });
-      }
+    // Dedicated frame-rate-independent tabletop camera (replaces OrbitControls' per-touchmove double damping!)
+    this.cameraRig = new TabletopCameraController(this.camera, this.renderer.domElement, {
+      minDistance: 16,
+      maxDistance: aspect < 0.85 ? 80 : 68,
+      minPolarAngle: 0.28,
+      maxPolarAngle: Math.PI * 0.34,
+      targetBoundX: 17,
+      targetBoundZ: 17,
+      maxHorizRadius: aspect < 0.85 ? 72 : 64,
+      isSoftwareGl: this.isSoftwareGl,
+      onUserMove: () => {
+        if (this.appMode === 'playing' && this.sim.isPractice) {
+          this.callbacks.onPracticeAction?.({ type: 'camera_moved' });
+        }
+      },
     });
 
     // Warm/cool 3-point sunlit tabletop lighting (calibrated for saturated plastic toys)
@@ -244,8 +243,9 @@ export class ToyBoxSceneController {
     const key = new THREE.DirectionalLight(0xfff1d4, 1.38);
     key.position.set(32, 52, 26);
     key.castShadow = !this.isSoftwareGl;
-    key.shadow.mapSize.width = 1024;
-    key.shadow.mapSize.height = 1024;
+    const shadowRes = this.isTouchOrSmall ? 512 : 1024;
+    key.shadow.mapSize.width = shadowRes;
+    key.shadow.mapSize.height = shadowRes;
     const d = 36;
     key.shadow.camera.left = -d;
     key.shadow.camera.right = d;
@@ -388,8 +388,8 @@ export class ToyBoxSceneController {
   private rebuildDiorama() {
     if (this.diorama) {
       this.scene.remove(this.diorama.group);
+      this.diorama.dispose();
     }
-    for (const geo of this.mergedGeos) geo.dispose();
     if (this.playMatTex) {
       this.playMatTex.dispose();
     }
@@ -402,17 +402,10 @@ export class ToyBoxSceneController {
       this.mats,
       activeTeams,
     );
-    // Combine scenery that never moves into fewer draw calls
-    const d = this.diorama;
-    this.mergedGeos = mergeStaticMeshes(d.group, [
-      d.crownGroup,
-      d.crownRing,
-      ...Object.values(d.curtains),
-      ...[d.padMarkers, d.wallMarkers, d.trapMarkers].flatMap((set) =>
-        Object.values(set).flatMap((list) => list.map((m) => m.mesh)),
-      ),
-    ]);
     this.scene.add(this.diorama.group);
+    if (this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
   }
 
   // ===== Public Control API called by React =====
@@ -437,8 +430,6 @@ export class ToyBoxSceneController {
     this.syncMeshes();
     this.appMode = 'playing';
     this.focusGameplayCamera(true);
-    this.lastCamReportPos.copy(this.camera.position);
-    this.lastCamReportTarget.copy(this.controls.target);
     this.pushSnapshot();
   }
 
@@ -447,6 +438,7 @@ export class ToyBoxSceneController {
     this.buildTool = null;
     this.moveBuildingId = null;
     this.selectedPadPos = null;
+    this.cameraRig.resetUserMoveFlag();
     this.clearGhostPreview();
     this.callbacks.onBuildToolChange?.(null);
     this.sim.resetPractice();
@@ -454,8 +446,6 @@ export class ToyBoxSceneController {
     this.syncMeshes();
     this.appMode = 'playing';
     this.focusGameplayCamera(true);
-    this.lastCamReportPos.copy(this.camera.position);
-    this.lastCamReportTarget.copy(this.controls.target);
     this.pushSnapshot();
   }
 
@@ -470,35 +460,33 @@ export class ToyBoxSceneController {
     const aspect = this.canvasW / this.canvasH;
     const isPortrait = aspect < 0.85;
     if (isPortrait) {
-      // Narrow portrait screens bias toward the Blue corner so the entire Keep & pocket fit cleanly
-      this.desiredTarget.set(-8.5, 0.4, 8.2);
-      this.desiredCamPos.set(-9.8, 40, 45.7);
+      // Narrow portrait screens frame the whole Blue fortress (Keep, pads & Gate) cleanly above the Armory tray
+      const pull = THREE.MathUtils.clamp(0.62 / Math.max(0.4, aspect), 1.0, 1.24);
+      this.desiredTarget.set(-13.5, 0.4, 15.0);
+      this.desiredCamPos.set(-16.5, 41 * pull, 38 * pull);
     } else {
-      this.desiredTarget.set(-1.5, 0.4, 4.8);
-      this.desiredCamPos.set(-3, 43, 47);
+      this.desiredTarget.set(-11.5, 0.4, 12.0);
+      this.desiredCamPos.set(-14.5, 40, 41);
     }
     if (immediate) {
-      this.camera.position.copy(this.desiredCamPos);
-      this.controls.target.copy(this.desiredTarget);
-      this.controls.update();
-      this.cameraTransition = false;
+      this.cameraRig.setPoseImmediate(this.desiredCamPos, this.desiredTarget);
     } else {
-      this.cameraTransition = true;
+      this.cameraRig.transitionTo(this.desiredCamPos, this.desiredTarget);
     }
   }
 
   focusOverviewCamera() {
     const aspect = this.canvasW / this.canvasH;
     const isPortrait = aspect < 0.85;
-    this.cameraTransition = true;
     if (isPortrait) {
-      const pull = Math.min(1.58, Math.max(1.0, 0.76 / Math.max(0.38, aspect)));
-      this.desiredTarget.set(0, 0.4, 3.0);
-      this.desiredCamPos.set(0, 66 * pull, 70 * pull);
+      const pull = THREE.MathUtils.clamp(0.62 / Math.max(0.4, aspect), 1.0, 1.26);
+      this.desiredTarget.set(0, 0.4, 1.5);
+      this.desiredCamPos.set(0, 50 * pull, 40 * pull);
     } else {
-      this.desiredTarget.set(0, 0.4, 2.2);
-      this.desiredCamPos.set(0, 58, 69);
+      this.desiredTarget.set(0, 0.4, 1.2);
+      this.desiredCamPos.set(0, 46, 42);
     }
+    this.cameraRig.transitionTo(this.desiredCamPos, this.desiredTarget);
   }
 
   setBuildTool(type: BuildingType | null) {
@@ -599,6 +587,7 @@ export class ToyBoxSceneController {
     this.clearGhostPreview();
     this.callbacks.onBuildToolChange?.(null);
     this.sim.readyUp();
+    this.focusOverviewCamera();
     this.pushSnapshot();
   }
 
@@ -926,11 +915,17 @@ export class ToyBoxSceneController {
     const aspect = this.canvasW / this.canvasH;
     const nowPortrait = aspect < 0.85;
     this.camera.aspect = aspect;
-    this.camera.fov = nowPortrait ? 54 : 38;
+    this.camera.fov = nowPortrait ? 56 : 38;
+    this.cameraRig.setLimits({
+      maxDistance: nowPortrait ? 80 : 68,
+      maxHorizRadius: nowPortrait ? 72 : 64,
+    });
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(this.canvasW, this.canvasH);
     if (nowPortrait !== prevPortrait && this.appMode === 'playing') {
       this.focusGameplayCamera(true);
+    } else {
+      this.cameraRig.update(1 / 60);
     }
     this.renderer.render(this.scene, this.camera);
   }
@@ -948,6 +943,7 @@ export class ToyBoxSceneController {
 
   private syncMeshes() {
     const aliveB = new Set<number>();
+    let buildingsChanged = false;
     for (const b of this.sim.buildings) {
       aliveB.add(b.id);
       let mesh = this.buildingMeshes.get(b.id);
@@ -955,8 +951,13 @@ export class ToyBoxSceneController {
         mesh = createBuildingMesh(b.type, b.team, this.mats);
         this.scene.add(mesh);
         this.buildingMeshes.set(b.id, mesh);
+        buildingsChanged = true;
       }
-      mesh.position.set(b.x, b.mountedOnWall ? WALL_MOUNT_HEIGHT : 0, b.z);
+      const targetY = b.mountedOnWall ? WALL_MOUNT_HEIGHT : 0;
+      if (mesh.position.x !== b.x || mesh.position.y !== targetY || mesh.position.z !== b.z) {
+        mesh.position.set(b.x, targetY, b.z);
+        buildingsChanged = true;
+      }
       const zone = CORNER_ZONES[b.team];
       if (b.type === 'gate' || b.type === 'keep') {
         mesh.rotation.y = Math.atan2(zone.dirToCenterX, zone.dirToCenterZ);
@@ -974,7 +975,12 @@ export class ToyBoxSceneController {
       if (!aliveB.has(id)) {
         this.scene.remove(mesh);
         this.buildingMeshes.delete(id);
+        buildingsChanged = true;
       }
+    }
+    // Refresh shadow map immediately whenever any building is placed, moved, or destroyed
+    if (this.renderer.shadowMap.enabled && buildingsChanged) {
+      this.renderer.shadowMap.needsUpdate = true;
     }
 
     const aliveU = new Set<number>();
@@ -1264,32 +1270,46 @@ export class ToyBoxSceneController {
     }
   }
 
-  private hadPopups = false;
-  private titleShadowsDrawn = false;
-
   private projectPopups() {
-    if (!this.callbacks.onPopupOverlay) return;
-    if (this.sim.popups.length === 0 || this.appMode === 'title') {
-      // Only tell React when popups actually disappear
-      if (this.hadPopups) this.callbacks.onPopupOverlay([]);
-      this.hadPopups = false;
+    if (this.sim.popups.length === 0 || this.appMode !== 'playing') {
+      if (!this.lastPopupsEmpty) {
+        this.lastPopupsEmpty = true;
+        for (const el of this.popupNodes.values()) el.remove();
+        this.popupNodes.clear();
+      }
       return;
     }
-    this.hadPopups = true;
-    const items: Array<{ id: number; x: number; y: number; text: string; color: string; opacity: number }> = [];
+
+    const alive = new Set<number>();
     for (const pop of this.sim.popups) {
       _vec3.set(pop.x, pop.y, pop.z).project(this.camera);
       if (_vec3.z < -1 || _vec3.z > 1) continue;
-      items.push({
-        id: pop.id,
-        x: ((_vec3.x + 1) / 2) * this.canvasW,
-        y: (-(_vec3.y - 1) / 2) * this.canvasH,
-        text: pop.text,
-        color: pop.color,
-        opacity: Math.max(0, 1 - Math.pow(pop.age / pop.maxAge, 1.8)),
-      });
+      alive.add(pop.id);
+      let el = this.popupNodes.get(pop.id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'absolute font-display font-bold text-sm sm:text-base whitespace-nowrap toy-text-outline-sm will-change-transform';
+        el.style.left = '0';
+        el.style.top = '0';
+        el.style.color = pop.color;
+        this.popupLayerEl.appendChild(el);
+        this.popupNodes.set(pop.id, el);
+      }
+      if (el.textContent !== pop.text) el.textContent = pop.text;
+      const x = ((_vec3.x + 1) / 2) * this.canvasW;
+      const y = (-(_vec3.y - 1) / 2) * this.canvasH;
+      const opacity = Math.max(0, 1 - Math.pow(pop.age / pop.maxAge, 1.8));
+      el.style.opacity = opacity.toFixed(2);
+      el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%)`;
     }
-    this.callbacks.onPopupOverlay(items);
+
+    for (const [id, el] of this.popupNodes.entries()) {
+      if (!alive.has(id)) {
+        el.remove();
+        this.popupNodes.delete(id);
+      }
+    }
+    this.lastPopupsEmpty = this.popupNodes.size === 0;
   }
 
   private pushSnapshot() {
@@ -1326,67 +1346,56 @@ export class ToyBoxSceneController {
     this.lastFrameTime = now;
     const elapsedSec = now / 1000;
 
-    // Limit zoom-out during a match; the menu orbit needs the wider range
-    this.controls.maxDistance = this.appMode === 'title' ? 104 : 75;
-
     if (this.appMode === 'title') {
-      // Slow scenic mountain-valley diorama turntable pan framed cleanly above the Play tray
+      // Slow scenic mountain-valley diorama turntable pan framed cleanly inside the mountain bowl
       this.tourAngle += rawDt * 0.13;
       const isPortrait = this.canvasW / this.canvasH < 0.85;
-      const radius = isPortrait ? 86 : 70;
-      this.camera.position.set(
+      const radius = isPortrait ? 58 : 50;
+      this.desiredCamPos.set(
         Math.sin(this.tourAngle) * radius,
-        isPortrait ? 56 : 44,
+        isPortrait ? 48 : 37,
         Math.cos(this.tourAngle) * radius,
       );
-      this.controls.target.set(0, 1.0, 2.2);
-      this.controls.update();
+      this.desiredTarget.set(0, 1.0, 1.6);
+      this.cameraRig.setPoseImmediate(this.desiredCamPos, this.desiredTarget);
     } else {
-      if (this.cameraTransition) {
-        this.camera.position.lerp(this.desiredCamPos, 1 - Math.exp(-5.5 * rawDt));
-        this.controls.target.lerp(this.desiredTarget, 1 - Math.exp(-5.5 * rawDt));
-        if (this.camera.position.distanceTo(this.desiredCamPos) < 0.25) {
-          this.cameraTransition = false;
-        }
-      }
-      // Clamp camera pan cleanly inside the mountain-framed valley!
-      this.controls.target.x = THREE.MathUtils.clamp(this.controls.target.x, -20, 20);
-      this.controls.target.z = THREE.MathUtils.clamp(this.controls.target.z, -20, 20);
-      this.controls.update();
+      // Exactly ONE frame-rate-independent camera update per animation frame!
+      this.cameraRig.update(rawDt);
 
       // Advance simulation in active match
       if (this.appMode === 'playing' || this.appMode === 'gameover') {
         this.sim.step(rawDt);
         this.syncMeshes();
+        // Throttle shadow map redraws strictly to active War combat (zero shadow cost while panning in Prep!)
+        if (this.renderer.shadowMap.enabled && this.sim.phase === MatchPhase.War) {
+          this.shadowFrameCounter += 1;
+          const every = this.isTouchOrSmall ? 3 : 2;
+          if (this.shadowFrameCounter >= every) {
+            this.shadowFrameCounter = 0;
+            this.renderer.shadowMap.needsUpdate = true;
+          }
+        }
       }
     }
 
-    // Decaying trauma shake offset
+    // Decaying trauma shake applied only for rendering so camera inertia never drifts or brakes
     const trauma = this.sim.shakeTrauma;
     this.shakeIntensity = Math.max(0, this.shakeIntensity - rawDt * 2.1);
     const shake = Math.max(trauma * trauma * 0.55, this.shakeIntensity * 0.72);
     if (shake > 0.005) {
-      this.camera.position.x += (Math.random() - 0.5) * shake;
-      this.camera.position.y += (Math.random() - 0.5) * shake;
+      this.shakeOffset.set((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake, 0);
+      this.camera.position.add(this.shakeOffset);
+    } else {
+      this.shakeOffset.set(0, 0, 0);
     }
 
     this.animateVisuals(rawDt, elapsedSec);
     this.updateParticles(rawDt);
     this.projectPopups();
 
-    // Menu: draw shadows once and reuse them. In a match: update every frame.
-    const onTitle = this.appMode === 'title';
-    this.renderer.shadowMap.autoUpdate = !onTitle;
-    if (onTitle && !this.titleShadowsDrawn) this.renderer.shadowMap.needsUpdate = true;
-    this.titleShadowsDrawn = onTitle;
-
     this.renderer.render(this.scene, this.camera);
-    this.statsFrames++;
-    if (now - this.statsSince >= 500) {
-      const fps = Math.round((this.statsFrames * 1000) / (now - this.statsSince));
-      this.statsEl.textContent = `${fps} FPS | ${this.renderer.info.render.calls} draws`;
-      this.statsFrames = 0;
-      this.statsSince = now;
+    if (this.shakeOffset.lengthSq() > 0) {
+      this.camera.position.sub(this.shakeOffset);
     }
     if (!this.readyFired) {
       this.readyFired = true;
@@ -1418,12 +1427,12 @@ export class ToyBoxSceneController {
     dom.removeEventListener('pointerup', this.onPointerUp);
     dom.removeEventListener('pointerleave', this.onPointerLeave);
     dom.removeEventListener('webglcontextlost', this.onContextLost);
-    this.controls.dispose();
+    this.cameraRig.dispose();
+    this.diorama?.dispose();
     this.playMatTex?.dispose();
     this.shadowTex.dispose();
     this.renderer.dispose();
-    for (const geo of this.mergedGeos) geo.dispose();
-    this.statsEl.remove();
+    if (this.popupLayerEl.parentNode) this.popupLayerEl.parentNode.removeChild(this.popupLayerEl);
     if (dom.parentNode) dom.parentNode.removeChild(dom);
   }
 }

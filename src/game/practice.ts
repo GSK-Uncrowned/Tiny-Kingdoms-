@@ -76,43 +76,71 @@ export function isPracticeStepDone(p: PracticeProgress, step: PracticeStepId): b
 }
 
 export function advancePractice(prev: PracticeProgress, action: PracticeAction): PracticeProgress {
+  let changed = false;
   const next: PracticeProgress = { ...prev };
 
   switch (action.type) {
     case 'camera_moved':
-      next.cameraMoved = true;
+      if (!next.cameraMoved) {
+        next.cameraMoved = true;
+        changed = true;
+      }
       break;
     case 'pad_selected':
-      next.padSelected = true;
+      if (!next.padSelected) {
+        next.padSelected = true;
+        changed = true;
+      }
       break;
     case 'built':
       next.builtCount += 1;
       next.padSelected = true;
+      changed = true;
       break;
     case 'upgraded':
       next.upgradedCount += 1;
+      changed = true;
       if (action.isKeep && action.newLevel === 3) {
         next.keepLv3Reached = true;
       }
       break;
     case 'gate_toggled':
       if (action.open) {
-        next.gateOpened = true;
-      } else if (next.gateOpened) {
+        if (!next.gateOpened) {
+          next.gateOpened = true;
+          changed = true;
+        }
+      } else if (next.gateOpened && !next.gateClosedAfterOpen) {
         next.gateClosedAfterOpen = true;
+        changed = true;
       }
       break;
     case 'stance_changed':
-      if (action.stance === 'defend') next.usedDefend = true;
-      if (action.stance === 'claim') next.usedClaim = true;
-      if (action.stance === 'attack') next.usedAttack = true;
+      if (action.stance === 'defend' && !next.usedDefend) {
+        next.usedDefend = true;
+        changed = true;
+      }
+      if (action.stance === 'claim' && !next.usedClaim) {
+        next.usedClaim = true;
+        changed = true;
+      }
+      if (action.stance === 'attack' && !next.usedAttack) {
+        next.usedAttack = true;
+        changed = true;
+      }
       break;
     case 'boss_summoned':
-      next.keepLv3Reached = true;
-      next.bossSummoned = true;
+      if (!next.keepLv3Reached || !next.bossSummoned) {
+        next.keepLv3Reached = true;
+        next.bossSummoned = true;
+        changed = true;
+      }
       break;
     case 'sudden_death_previewed':
-      next.suddenDeathPreviewed = true;
+      if (!next.suddenDeathPreviewed) {
+        next.suddenDeathPreviewed = true;
+        changed = true;
+      }
       break;
   }
 
@@ -120,9 +148,10 @@ export function advancePractice(prev: PracticeProgress, action: PracticeAction):
   while (next.step !== 'complete' && isPracticeStepDone(next, next.step)) {
     const idx = PRACTICE_STEP_ORDER.indexOf(next.step);
     next.step = idx >= 0 && idx < PRACTICE_STEP_ORDER.length - 1 ? PRACTICE_STEP_ORDER[idx + 1] : 'complete';
+    changed = true;
   }
 
-  return next;
+  return changed ? next : prev;
 }
 
 export function getPracticeStepMeta(step: PracticeStepId): {

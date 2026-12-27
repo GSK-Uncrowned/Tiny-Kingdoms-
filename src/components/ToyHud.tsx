@@ -173,9 +173,9 @@ export function ToyHud({
             {!isPrep && snapshot.isPractice ? (
               <div
                 data-testid="hud-practice-badge"
-                className="toy-tray-compact px-1.5 sm:px-2.5 py-1 sm:py-1.5 flex items-center gap-1 shrink-0 bg-[#dbeafe] border-[#2563EB]"
+                className="hidden sm:flex toy-tray-compact px-2.5 py-1.5 items-center gap-1 shrink-0 bg-[#dbeafe] border-[#2563EB]"
               >
-                <span className="font-display font-bold text-[10px] sm:text-xs text-[#1D4ED8] uppercase tracking-wide whitespace-nowrap leading-none">
+                <span className="font-display font-bold text-xs text-[#1D4ED8] uppercase tracking-wide whitespace-nowrap leading-none">
                   Practice
                 </span>
               </div>

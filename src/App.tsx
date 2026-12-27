@@ -16,15 +16,6 @@ import {
 
 const TUTORIAL_STORAGE_KEY = 'tiny_kingdoms_practice_v1';
 
-interface PopupItem {
-  id: number;
-  x: number;
-  y: number;
-  text: string;
-  color: string;
-  opacity: number;
-}
-
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<ToyBoxSceneController | null>(null);
@@ -36,7 +27,6 @@ export default function App() {
   const [selectedTool, setSelectedTool] = useState<BuildingType | null>(null);
   const [muted, setMuted] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [popups, setPopups] = useState<PopupItem[]>([]);
   const [practiceMode, setPracticeMode] = useState(false);
   const [practiceProgress, setPracticeProgress] = useState<PracticeProgress>(createPracticeProgress);
   const [sceneReady, setSceneReady] = useState(false);
@@ -61,9 +51,6 @@ export default function App() {
         if (snap.phase === MatchPhase.Ended && document.body.dataset.state !== 'gameover') {
           setMode('gameover');
         }
-      },
-      onPopupOverlay: (items) => {
-        setPopups(items);
       },
       onToast: showToast,
       onBuildToolChange: (type) => {
@@ -257,33 +244,12 @@ export default function App() {
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#f4e6cf]">
-      {/* Isolated WebGL Canvas Container */}
+      {/* Isolated WebGL Canvas Container (includes zero-React pooled popup layer) */}
       <div
         ref={mountRef}
         data-testid="game-canvas"
-        className="w-full h-full"
+        className="relative w-full h-full"
       />
-
-      {/* Floating World-Space Gold / Crown Badges */}
-      {mode === 'playing' && popups.length > 0 && (
-        <div className="fixed inset-0 z-[5] pointer-events-none overflow-hidden">
-          {popups.map((p) => (
-            <div
-              key={p.id}
-              className="absolute font-display font-bold text-sm sm:text-base whitespace-nowrap toy-text-outline-sm"
-              style={{
-                left: 0,
-                top: 0,
-                color: p.color,
-                opacity: p.opacity,
-                transform: `translate(${p.x}px, ${p.y}px) translate(-50%, -50%)`,
-              }}
-            >
-              {p.text}
-            </div>
-          ))}
-        </div>
-      )}
 
       {/* Title Screen */}
       {mode === 'title' && (

@@ -38,11 +38,11 @@ export interface ToyMaterials {
   foliageDark: THREE.MeshStandardMaterial;
   rock: THREE.MeshStandardMaterial;
   rockLight: THREE.MeshStandardMaterial;
-  snowCap: THREE.MeshPhysicalMaterial;
+  snowCap: THREE.MeshStandardMaterial;
   team: Record<TeamId, THREE.MeshStandardMaterial>;
   teamDark: Record<TeamId, THREE.MeshStandardMaterial>;
   teamLight: Record<TeamId, THREE.MeshStandardMaterial>;
-  teamRoof: Record<TeamId, THREE.MeshPhysicalMaterial>;
+  teamRoof: Record<TeamId, THREE.MeshStandardMaterial>;
   shadowMat: THREE.MeshBasicMaterial;
 }
 
@@ -50,7 +50,7 @@ export function createToyMaterials(shadowTex: THREE.CanvasTexture): ToyMaterials
   const team = {} as Record<TeamId, THREE.MeshStandardMaterial>;
   const teamDark = {} as Record<TeamId, THREE.MeshStandardMaterial>;
   const teamLight = {} as Record<TeamId, THREE.MeshStandardMaterial>;
-  const teamRoof = {} as Record<TeamId, THREE.MeshPhysicalMaterial>;
+  const teamRoof = {} as Record<TeamId, THREE.MeshStandardMaterial>;
 
   for (const id of Object.values(TeamId)) {
     const p = TEAM_PALETTES[id];
@@ -70,14 +70,12 @@ export function createToyMaterials(shadowTex: THREE.CanvasTexture): ToyMaterials
       roughness: 0.25,
       metalness: 0.04,
     });
-    // Glossy injection-molded plastic for roofs, spires & turret canopies!
-    teamRoof[id] = new THREE.MeshPhysicalMaterial({
+    // Glossy injection-molded plastic for roofs, spires & turret canopies (mobile-friendly PBR!)
+    teamRoof[id] = new THREE.MeshStandardMaterial({
       color: p.primaryHex,
-      roughness: 0.14,
-      metalness: 0.04,
-      clearcoat: 0.92,
-      clearcoatRoughness: 0.1,
-      reflectivity: 0.9,
+      roughness: 0.16,
+      metalness: 0.1,
+      envMapIntensity: 1.3,
     });
   }
 
@@ -109,7 +107,7 @@ export function createToyMaterials(shadowTex: THREE.CanvasTexture): ToyMaterials
     foliageDark: new THREE.MeshStandardMaterial({ color: 0x2c6623, roughness: 0.76, metalness: 0.0 }),
     rock: new THREE.MeshStandardMaterial({ color: 0x8b939d, roughness: 0.72, metalness: 0.04, flatShading: true }),
     rockLight: new THREE.MeshStandardMaterial({ color: 0xaab2bd, roughness: 0.64, metalness: 0.04, flatShading: true }),
-    snowCap: new THREE.MeshPhysicalMaterial({ color: 0xf4f8fb, roughness: 0.28, metalness: 0.02, clearcoat: 0.45, flatShading: true }),
+    snowCap: new THREE.MeshStandardMaterial({ color: 0xf4f8fb, roughness: 0.34, metalness: 0.02, flatShading: true }),
     team,
     teamDark,
     teamLight,
@@ -1234,6 +1232,7 @@ export interface DioramaHandles {
   padMarkers: Record<TeamId, SlotMarker[]>;
   wallMarkers: Record<TeamId, SlotMarker[]>;
   trapMarkers: Record<TeamId, SlotMarker[]>;
+  dispose: () => void;
 }
 
 function seededRand(seed: number): () => number {
@@ -1245,119 +1244,60 @@ function seededRand(seed: number): () => number {
   };
 }
 
-function makeToyPine(mats: ToyMaterials, scale = 1): THREE.Group {
-  const tree = new THREE.Group();
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.27, 1.05, 7), mats.woodDark);
-  trunk.position.y = 0.52;
-  tree.add(trunk);
-  const c1 = new THREE.Mesh(new THREE.ConeGeometry(0.95, 1.55, 7), mats.foliageDark);
-  c1.position.y = 1.55;
-  tree.add(c1);
-  const c2 = new THREE.Mesh(new THREE.ConeGeometry(0.7, 1.25, 7), mats.foliage);
-  c2.position.y = 2.4;
-  tree.add(c2);
-  const c3 = new THREE.Mesh(new THREE.ConeGeometry(0.45, 0.85, 7), mats.foliage);
-  c3.position.y = 3.1;
-  tree.add(c3);
-  tree.scale.setScalar(scale);
-  castRec(tree);
-  return tree;
+interface InstanceEntry {
+  mat4: THREE.Matrix4;
+  tint: number;
 }
 
-function makeRoundTree(mats: ToyMaterials, scale = 1, rand: () => number): THREE.Group {
-  const tree = new THREE.Group();
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.28, 1.2, 7), mats.woodDark);
-  trunk.position.y = 0.6;
-  tree.add(trunk);
-  const foliageMat = rand() > 0.4 ? mats.foliage : mats.foliageDark;
-  const top = new THREE.Mesh(new THREE.DodecahedronGeometry(0.95, 1), foliageMat);
-  top.scale.set(1.05, 0.92, 1.05);
-  top.position.y = 1.75;
-  tree.add(top);
-  const puffA = new THREE.Mesh(new THREE.DodecahedronGeometry(0.68, 1), mats.foliage);
-  puffA.position.set(0.55, 1.45, 0.35);
-  tree.add(puffA);
-  const puffB = new THREE.Mesh(new THREE.DodecahedronGeometry(0.62, 1), mats.foliageDark);
-  puffB.position.set(-0.5, 1.5, -0.3);
-  tree.add(puffB);
-  tree.scale.setScalar(scale);
-  castRec(tree);
-  return tree;
-}
+class SceneryBatch {
+  private entries: InstanceEntry[] = [];
+  private tmpPos = new THREE.Vector3();
+  private tmpQuat = new THREE.Quaternion();
+  private tmpEuler = new THREE.Euler();
+  private tmpScale = new THREE.Vector3();
 
-function makeToyBush(mats: ToyMaterials, scale = 1, rand: () => number): THREE.Group {
-  const bush = new THREE.Group();
-  const matA = rand() > 0.5 ? mats.foliage : mats.foliageDark;
-  const matB = matA === mats.foliage ? mats.foliageDark : mats.foliage;
-  const c1 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.58, 1), matA);
-  c1.scale.set(1.15, 0.72, 1.05);
-  c1.position.set(0, 0.32, 0);
-  bush.add(c1);
-  const c2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.42, 1), matB);
-  c2.scale.set(1.0, 0.75, 1.0);
-  c2.position.set(0.46, 0.24, 0.18);
-  bush.add(c2);
-  const c3 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.38, 1), mats.foliage);
-  c3.scale.set(1.05, 0.68, 1.0);
-  c3.position.set(-0.42, 0.22, -0.16);
-  bush.add(c3);
-  bush.scale.setScalar(scale);
-  castRec(bush);
-  return bush;
-}
-
-function makeGrassHill(mats: ToyMaterials, radius: number, height: number): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(radius, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.52);
-  const hill = new THREE.Mesh(geo, mats.foliage);
-  hill.scale.set(1.25, height / radius, 1.0);
-  hill.receiveShadow = true;
-  hill.castShadow = true;
-  return hill;
-}
-
-function makeLowPolyMountain(
-  mats: ToyMaterials,
-  radius: number,
-  height: number,
-  hasSnow: boolean,
-  rand: () => number,
-): THREE.Group {
-  const m = new THREE.Group();
-  const sides = rand() > 0.5 ? 6 : 7;
-  const rockMat = rand() > 0.45 ? mats.rock : mats.rockLight;
-
-  // Main faceted peak
-  const peak = new THREE.Mesh(new THREE.ConeGeometry(radius, height, sides), rockMat);
-  peak.position.y = height * 0.5 - 0.8;
-  peak.rotation.y = rand() * Math.PI * 2;
-  m.add(peak);
-
-  // Secondary rocky shoulder ledge
-  const shR = radius * (0.58 + rand() * 0.16);
-  const shH = height * (0.48 + rand() * 0.2);
-  const shA = rand() * Math.PI * 2;
-  const shoulder = new THREE.Mesh(new THREE.ConeGeometry(shR, shH, 6), mats.rock);
-  shoulder.position.set(Math.cos(shA) * radius * 0.48, shH * 0.5 - 0.8, Math.sin(shA) * radius * 0.48);
-  shoulder.rotation.y = rand() * Math.PI;
-  m.add(shoulder);
-
-  // Crisp glossy plastic snow cap on taller peaks
-  if (hasSnow) {
-    const capH = height * 0.34;
-    const capR = radius * 0.35;
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(capR, capH, sides), mats.snowCap);
-    cap.position.y = height - capH * 0.5 - 0.72;
-    cap.rotation.y = peak.rotation.y;
-    m.add(cap);
+  add(
+    x: number,
+    y: number,
+    z: number,
+    rx = 0,
+    ry = 0,
+    rz = 0,
+    sx = 1,
+    sy = sx,
+    sz = sx,
+    tint = 0xffffff,
+  ) {
+    this.tmpPos.set(x, y, z);
+    this.tmpEuler.set(rx, ry, rz);
+    this.tmpQuat.setFromEuler(this.tmpEuler);
+    this.tmpScale.set(sx, sy, sz);
+    const mat4 = new THREE.Matrix4().compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+    this.entries.push({ mat4, tint });
   }
 
-  // Stylized grassy ridge skirt at base
-  const skirt = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.86, radius * 1.12, 1.3, 7), mats.foliageDark);
-  skirt.position.y = -0.35;
-  m.add(skirt);
-
-  castRec(m);
-  return m;
+  build(
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    castShadow: boolean,
+    receiveShadow: boolean,
+    ownedGeos: THREE.BufferGeometry[],
+  ): THREE.InstancedMesh | null {
+    if (this.entries.length === 0) return null;
+    ownedGeos.push(geo);
+    const mesh = new THREE.InstancedMesh(geo, mat, this.entries.length);
+    const color = new THREE.Color();
+    for (let i = 0; i < this.entries.length; i++) {
+      mesh.setMatrixAt(i, this.entries[i].mat4);
+      mesh.setColorAt(i, color.setHex(this.entries[i].tint));
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = receiveShadow;
+    mesh.computeBoundingSphere();
+    return mesh;
+  }
 }
 
 export function createToyBoxDiorama(
@@ -1369,33 +1309,48 @@ export function createToyBoxDiorama(
   const group = new THREE.Group();
   const rand = seededRand(4207);
   const half = ARENA_SIZE / 2;
+  const ownedGeos: THREE.BufferGeometry[] = [];
+  const ownedMats: THREE.Material[] = [];
+
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    ownedGeos.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    ownedMats.push(m);
+    return m;
+  };
 
   // Seamless sunlit meadow floor blending naturally outward into the rolling toy valley (NO wooden border!)
-  const valleyMat = new THREE.MeshStandardMaterial({
-    color: 0x5da141,
-    roughness: 0.9,
-    metalness: 0.0,
-  });
-  const valleyFloor = new THREE.Mesh(new THREE.CircleGeometry(140, 36), valleyMat);
+  const valleyMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x5da141,
+      roughness: 0.9,
+      metalness: 0.0,
+    }),
+  );
+  const valleyFloor = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(148, 36)), valleyMat);
   valleyFloor.rotation.x = -Math.PI / 2;
   valleyFloor.position.y = -0.04;
   valleyFloor.receiveShadow = true;
   group.add(valleyFloor);
 
   // Arena playmat sits seamlessly flush on the valley meadow
-  const matMaterial = new THREE.MeshStandardMaterial({
-    map: playMatTex,
-    color: 0xffffff,
-    roughness: 0.84,
-    metalness: 0.0,
-  });
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(ARENA_SIZE, ARENA_SIZE), matMaterial);
+  const matMaterial = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: playMatTex,
+      color: 0xffffff,
+      roughness: 0.84,
+      metalness: 0.0,
+    }),
+  );
+  const floor = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(ARENA_SIZE, ARENA_SIZE)), matMaterial);
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = 0;
   floor.receiveShadow = true;
   group.add(floor);
 
-  // ===== Lush Natural Low-Poly Toy Valley (Hills, Trees, Bushes, Rocks & Alpine Peaks) =====
+  // ===== Lush Natural Low-Poly Toy Valley (Instanced for silky mobile frame rates!) =====
   const outerR = half + 1.2;
 
   // Helper: ensure any outer hill, tree, or rock stays strictly outside the playable square arena
@@ -1408,6 +1363,127 @@ export function createToyBoxDiorama(
       return [x, Math.sign(z || 1) * lim];
     }
     return [x, z];
+  };
+
+  const subtleTint = (r: () => number) => {
+    const v = 0.9 + r() * 0.1;
+    const c = Math.round(v * 255);
+    return (c << 16) | (c << 8) | c;
+  };
+
+  // Instanced scenery buckets (slashing ~750+ static meshes down to ~14 draw calls!)
+  const hillsBatch = new SceneryBatch();
+  const mtnPeak6Rock = new SceneryBatch();
+  const mtnPeak6Light = new SceneryBatch();
+  const mtnPeak7Rock = new SceneryBatch();
+  const mtnPeak7Light = new SceneryBatch();
+  const mtnShoulderBatch = new SceneryBatch();
+  const mtnCap6Batch = new SceneryBatch();
+  const mtnCap7Batch = new SceneryBatch();
+  const mtnSkirtBatch = new SceneryBatch();
+  const trunkBatch = new SceneryBatch();
+  const pineC1Batch = new SceneryBatch();
+  const pineC2Batch = new SceneryBatch();
+  const roundFoliageBatch = new SceneryBatch();
+  const roundDarkBatch = new SceneryBatch();
+  const rockBatch = new SceneryBatch();
+  const rockLightBatch = new SceneryBatch();
+
+  const queueMountain = (px: number, py: number, pz: number, rad: number, h: number, hasSnow: boolean) => {
+    const is6 = rand() > 0.5;
+    const useRock = rand() > 0.45;
+    const peakRot = rand() * Math.PI * 2;
+    const peakTint = subtleTint(rand);
+    const peakY = py + h * 0.5 - 0.8;
+
+    if (is6) {
+      (useRock ? mtnPeak6Rock : mtnPeak6Light).add(px, peakY, pz, 0, peakRot, 0, rad, h, rad, peakTint);
+    } else {
+      (useRock ? mtnPeak7Rock : mtnPeak7Light).add(px, peakY, pz, 0, peakRot, 0, rad, h, rad, peakTint);
+    }
+
+    const shR = rad * (0.58 + rand() * 0.16);
+    const shH = h * (0.48 + rand() * 0.2);
+    const shA = rand() * Math.PI * 2;
+    mtnShoulderBatch.add(
+      px + Math.cos(shA) * rad * 0.48,
+      py + shH * 0.5 - 0.8,
+      pz + Math.sin(shA) * rad * 0.48,
+      0,
+      rand() * Math.PI,
+      0,
+      shR,
+      shH,
+      shR,
+      subtleTint(rand),
+    );
+
+    if (hasSnow) {
+      const capH = h * 0.34;
+      const capR = rad * 0.35;
+      const capY = py + h - capH * 0.5 - 0.72;
+      (is6 ? mtnCap6Batch : mtnCap7Batch).add(px, capY, pz, 0, peakRot, 0, capR, capH, capR, 0xffffff);
+    }
+
+    mtnSkirtBatch.add(px, py - 0.35, pz, 0, peakRot, 0, rad, 1, rad, subtleTint(rand));
+  };
+
+  const queuePine = (x: number, y: number, z: number, s: number) => {
+    const tint = subtleTint(rand);
+    trunkBatch.add(x, y + 0.52 * s, z, 0, 0, 0, s, 1.05 * s, s, tint);
+    pineC1Batch.add(x, y + 1.55 * s, z, 0, 0, 0, 0.95 * s, 1.55 * s, 0.95 * s, tint);
+    pineC2Batch.add(x, y + 2.4 * s, z, 0, 0, 0, 0.7 * s, 1.25 * s, 0.7 * s, tint);
+    pineC2Batch.add(x, y + 3.1 * s, z, 0, 0, 0, 0.45 * s, 0.85 * s, 0.45 * s, tint);
+  };
+
+  const queueRoundTree = (x: number, y: number, z: number, s: number) => {
+    const tint = subtleTint(rand);
+    trunkBatch.add(x, y + 0.6 * s, z, 0, 0, 0, s, 1.2 * s, s, tint);
+    const primary = rand() > 0.4 ? roundFoliageBatch : roundDarkBatch;
+    primary.add(x, y + 1.75 * s, z, 0, 0, 0, 1.0 * s, 0.87 * s, 1.0 * s, tint);
+    roundFoliageBatch.add(x + 0.55 * s, y + 1.45 * s, z + 0.35 * s, 0, 0, 0, 0.68 * s, 0.68 * s, 0.68 * s, tint);
+    roundDarkBatch.add(x - 0.5 * s, y + 1.5 * s, z - 0.3 * s, 0, 0, 0, 0.62 * s, 0.62 * s, 0.62 * s, tint);
+  };
+
+  const queueBush = (x: number, y: number, z: number, s: number) => {
+    const tint = subtleTint(rand);
+    const useLight = rand() > 0.5;
+    (useLight ? roundFoliageBatch : roundDarkBatch).add(
+      x,
+      y + 0.32 * s,
+      z,
+      0,
+      0,
+      0,
+      0.67 * s,
+      0.42 * s,
+      0.61 * s,
+      tint,
+    );
+    (useLight ? roundDarkBatch : roundFoliageBatch).add(
+      x + 0.46 * s,
+      y + 0.24 * s,
+      z + 0.18 * s,
+      0,
+      0,
+      0,
+      0.42 * s,
+      0.32 * s,
+      0.42 * s,
+      tint,
+    );
+    roundFoliageBatch.add(
+      x - 0.42 * s,
+      y + 0.22 * s,
+      z - 0.16 * s,
+      0,
+      0,
+      0,
+      0.4 * s,
+      0.26 * s,
+      0.38 * s,
+      tint,
+    );
   };
 
   // Gentle rolling grassy hills cradling strictly OUTSIDE the 4 square sides & behind corners
@@ -1426,71 +1502,61 @@ export function createToyBoxDiorama(
       const px = edge.ax + edge.dx * t * (half * 2 + (edge.dx ? 4 : -4)) + edge.nx * out;
       const pz = edge.az + edge.dz * t * (half * 2 + (edge.dz ? 4 : -4)) + edge.nz * out;
       const [cx, cz] = clampOutsideSquare(px, pz, r * 1.18 + 0.8);
-      const hill = makeGrassHill(mats, r, h);
-      hill.position.set(cx, -0.32, cz);
-      hill.rotation.y = rand() * Math.PI * 2;
-      group.add(hill);
+      hillsBatch.add(cx, -0.32, cz, 0, rand() * Math.PI * 2, 0, r * 1.25, h, r, subtleTint(rand));
     }
   }
   // 4 extra corner backdrop hills behind each Keep (never overlapping Keep or pads!)
   for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-    const hill = makeGrassHill(mats, 5.2, 2.5);
-    hill.position.set(sx * (half + 6.4), -0.32, sz * (half + 6.4));
-    group.add(hill);
+    hillsBatch.add(sx * (half + 6.4), -0.32, sz * (half + 6.4), 0, 0, 0, 5.2 * 1.25, 2.5, 5.2, subtleTint(rand));
   }
 
-  // Inner ring of tiered Alpine mountains framing all 4 sides & corners
+  // Inner ring of tiered Alpine mountains pushed slightly further out and lower along the rim so cameras stay unobstructed
   const sides: Array<{ ax: number; az: number; dx: number; dz: number; nx: number; nz: number }> = [
-    { ax: -outerR - 6, az: -outerR - 7, dx: 1, dz: 0, nx: 0, nz: -1 },
-    { ax: -outerR - 6, az: outerR + 7, dx: 1, dz: 0, nx: 0, nz: 1 },
-    { ax: -outerR - 7, az: -outerR + 2, dx: 0, dz: 1, nx: -1, nz: 0 },
-    { ax: outerR + 7, az: -outerR + 2, dx: 0, dz: 1, nx: 1, nz: 0 },
+    { ax: -outerR - 9, az: -outerR - 10, dx: 1, dz: 0, nx: 0, nz: -1 },
+    { ax: -outerR - 9, az: outerR + 10, dx: 1, dz: 0, nx: 0, nz: 1 },
+    { ax: -outerR - 10, az: -outerR + 2, dx: 0, dz: 1, nx: -1, nz: 0 },
+    { ax: outerR + 10, az: -outerR + 2, dx: 0, dz: 1, nx: 1, nz: 0 },
   ];
 
   for (const side of sides) {
-    const span = (outerR + 6) * 2;
+    const span = (outerR + 9) * 2;
     const steps = 9;
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
-      const distOut = 4.8 + rand() * 5.2;
+      const distOut = 5.4 + rand() * 5.2;
       const px = side.ax + side.dx * t * span + side.nx * distOut;
       const pz = side.az + side.dz * t * span + side.nz * distOut;
       const isCorner = i <= 1 || i >= steps - 1;
-      const rad = isCorner ? 7.6 + rand() * 3.0 : 5.8 + rand() * 2.8;
-      const h = isCorner ? 13.0 + rand() * 6.5 : 8.5 + rand() * 6.2;
-      const mtn = makeLowPolyMountain(mats, rad, h, h > 11.2, rand);
-      mtn.position.set(px, -0.35, pz);
-      group.add(mtn);
+      const rad = isCorner ? 7.8 + rand() * 2.8 : 5.8 + rand() * 2.6;
+      const h = isCorner ? 10.5 + rand() * 4.2 : 6.6 + rand() * 3.8;
+      queueMountain(px, -0.35, pz, rad, h, h > 9.4);
     }
   }
 
-  // Far backdrop mountain ridge ring so every camera angle sees sunlit peaks
-  const farCount = 34;
+  // Far backdrop mountain ridge ring framing the valley horizon cleanly
+  const farCount = 30;
   for (let i = 0; i < farCount; i++) {
     const a = (i / farCount) * Math.PI * 2 + (rand() - 0.5) * 0.1;
-    const r = outerR + 20 + rand() * 11;
-    const rad = 11.8 + rand() * 5.6;
-    const h = 16.5 + rand() * 12;
-    const mtn = makeLowPolyMountain(mats, rad, h, h > 16.5, rand);
-    mtn.position.set(Math.cos(a) * r, -0.6, Math.sin(a) * r);
-    group.add(mtn);
+    const r = outerR + 26 + rand() * 11;
+    const rad = 12.2 + rand() * 5.2;
+    const h = 13.5 + rand() * 9.0;
+    queueMountain(Math.cos(a) * r, -0.6, Math.sin(a) * r, rad, h, h > 14.5);
   }
 
   // Mixed pine & round deciduous tree clusters hugging strictly OUTSIDE the arena perimeter
-  for (let i = 0; i < 68; i++) {
+  for (let i = 0; i < 64; i++) {
     const edge = i % 4;
     const posAlong = (rand() - 0.5) * (ARENA_SIZE + 14);
     const out = half + 1.4 + rand() * 5.4;
     const tx = edge === 0 ? posAlong : edge === 1 ? posAlong : edge === 2 ? -out : out;
     const tz = edge === 0 ? -out : edge === 1 ? out : posAlong;
     const [cx, cz] = clampOutsideSquare(tx, tz, 1.4);
-    const tree = rand() > 0.45 ? makeToyPine(mats, 0.85 + rand() * 0.7) : makeRoundTree(mats, 0.85 + rand() * 0.55, rand);
-    tree.position.set(cx, -0.05, cz);
-    group.add(tree);
+    if (rand() > 0.45) queuePine(cx, -0.05, cz, 0.85 + rand() * 0.7);
+    else queueRoundTree(cx, -0.05, cz, 0.85 + rand() * 0.55);
   }
 
   // Soft bush & boulder clusters tucked naturally along the outer seam (outside Keeps & pads!)
-  for (let i = 0; i < 52; i++) {
+  for (let i = 0; i < 48; i++) {
     const edge = i % 4;
     const posAlong = (rand() - 0.5) * (ARENA_SIZE + 8);
     const out = half + 0.9 + rand() * 3.4;
@@ -1498,18 +1564,21 @@ export function createToyBoxDiorama(
     const bz = edge === 0 ? -out : edge === 1 ? out : posAlong;
     const [cx, cz] = clampOutsideSquare(bx, bz, 0.9);
     if (rand() > 0.35) {
-      const bush = makeToyBush(mats, 0.75 + rand() * 0.55, rand);
-      bush.position.set(cx, -0.02, cz);
-      group.add(bush);
+      queueBush(cx, -0.02, cz, 0.75 + rand() * 0.55);
     } else {
       const rs = 0.48 + rand() * 0.52;
-      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(rs, 0), rand() > 0.5 ? mats.rock : mats.rockLight);
-      rock.scale.set(1.2, 0.78, 1.05);
-      rock.position.set(cx, rs * 0.3, cz);
-      rock.rotation.set(rand(), rand(), 0);
-      rock.castShadow = true;
-      rock.receiveShadow = true;
-      group.add(rock);
+      (rand() > 0.5 ? rockBatch : rockLightBatch).add(
+        cx,
+        rs * 0.3,
+        cz,
+        rand(),
+        rand(),
+        0,
+        rs * 1.2,
+        rs * 0.78,
+        rs * 1.05,
+        subtleTint(rand),
+      );
     }
   }
 
@@ -1534,12 +1603,9 @@ export function createToyBoxDiorama(
   ];
   for (let i = 0; i < midEdgeSpots.length; i++) {
     const [tx, tz] = midEdgeSpots[i];
-    const obj = i % 3 === 0 ? makeRoundTree(mats, 0.8 + rand() * 0.38, rand) : makeToyPine(mats, 0.78 + rand() * 0.36);
-    obj.position.set(tx, -0.02, tz);
-    group.add(obj);
-    const bush = makeToyBush(mats, 0.7 + rand() * 0.4, rand);
-    bush.position.set(tx + (rand() - 0.5) * 1.9, -0.02, tz + (rand() - 0.5) * 1.9);
-    group.add(bush);
+    if (i % 3 === 0) queueRoundTree(tx, -0.02, tz, 0.8 + rand() * 0.38);
+    else queuePine(tx, -0.02, tz, 0.78 + rand() * 0.36);
+    queueBush(tx + (rand() - 0.5) * 1.9, -0.02, tz + (rand() - 0.5) * 1.9, 0.7 + rand() * 0.4);
   }
 
   // Gentle grassy mounds anchoring the 4 mid-edge clearings outside the base zones
@@ -1549,17 +1615,30 @@ export function createToyBoxDiorama(
     [0, -half + 0.6],
     [0, half - 0.6],
   ]) {
-    const mound = makeGrassHill(mats, 3.6, 1.25);
-    mound.position.set(hx, -0.25, hz);
-    group.add(mound);
-    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.95, 0), mats.rockLight);
-    rock.scale.set(1.25, 0.82, 1.05);
-    rock.position.set(hx * 0.96, 0.45, hz * 0.96);
-    rock.rotation.set(rand(), rand(), 0);
-    rock.castShadow = true;
-    rock.receiveShadow = true;
-    group.add(rock);
+    hillsBatch.add(hx, -0.25, hz, 0, 0, 0, 3.6 * 1.25, 1.25, 3.6, subtleTint(rand));
+    rockLightBatch.add(hx * 0.96, 0.45, hz * 0.96, rand(), rand(), 0, 0.95 * 1.25, 0.95 * 0.82, 0.95 * 1.05, 0xffffff);
   }
+
+  // Emit all static outer scenery as InstancedMeshes (castShadow OFF outside arena shadow frustum!)
+  const emit = (mesh: THREE.InstancedMesh | null) => {
+    if (mesh) group.add(mesh);
+  };
+  emit(hillsBatch.build(new THREE.SphereGeometry(1, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52), mats.foliage, false, true, ownedGeos));
+  emit(mtnPeak6Rock.build(new THREE.ConeGeometry(1, 1, 6), mats.rock, false, false, ownedGeos));
+  emit(mtnPeak6Light.build(new THREE.ConeGeometry(1, 1, 6), mats.rockLight, false, false, ownedGeos));
+  emit(mtnPeak7Rock.build(new THREE.ConeGeometry(1, 1, 7), mats.rock, false, false, ownedGeos));
+  emit(mtnPeak7Light.build(new THREE.ConeGeometry(1, 1, 7), mats.rockLight, false, false, ownedGeos));
+  emit(mtnShoulderBatch.build(new THREE.ConeGeometry(1, 1, 6), mats.rock, false, false, ownedGeos));
+  emit(mtnCap6Batch.build(new THREE.ConeGeometry(1, 1, 6), mats.snowCap, false, false, ownedGeos));
+  emit(mtnCap7Batch.build(new THREE.ConeGeometry(1, 1, 7), mats.snowCap, false, false, ownedGeos));
+  emit(mtnSkirtBatch.build(new THREE.CylinderGeometry(0.86, 1.12, 1.3, 7), mats.foliageDark, false, false, ownedGeos));
+  emit(trunkBatch.build(new THREE.CylinderGeometry(0.2, 0.28, 1, 7), mats.woodDark, false, false, ownedGeos));
+  emit(pineC1Batch.build(new THREE.ConeGeometry(1, 1, 7), mats.foliageDark, false, false, ownedGeos));
+  emit(pineC2Batch.build(new THREE.ConeGeometry(1, 1, 7), mats.foliage, false, false, ownedGeos));
+  emit(roundFoliageBatch.build(new THREE.DodecahedronGeometry(1, 1), mats.foliage, false, false, ownedGeos));
+  emit(roundDarkBatch.build(new THREE.DodecahedronGeometry(1, 1), mats.foliageDark, false, false, ownedGeos));
+  emit(rockBatch.build(new THREE.DodecahedronGeometry(1, 0), mats.rock, false, false, ownedGeos));
+  emit(rockLightBatch.build(new THREE.DodecahedronGeometry(1, 0), mats.rockLight, false, false, ownedGeos));
 
   // ===== Raised Stepped Center Gold Hill (King of the Hill!) =====
   const hillBase = new THREE.Mesh(
@@ -1795,5 +1874,10 @@ export function createToyBoxDiorama(
     curtains[team] = mesh;
   }
 
-  return { group, crownGroup, crownRing, curtains, padMarkers, wallMarkers, trapMarkers };
+  const dispose = () => {
+    for (const g of ownedGeos) g.dispose();
+    for (const m of ownedMats) m.dispose();
+  };
+
+  return { group, crownGroup, crownRing, curtains, padMarkers, wallMarkers, trapMarkers, dispose };
 }

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { advancePractice, createPracticeProgress } from './practice';
+import { stepCameraState, CameraLimits, CameraPose, CameraVelocities } from './camera';
 import {
   BOSS_COOLDOWN,
   BOSS_COST,
@@ -566,8 +568,7 @@ test('Sudden Death activates at 4:00 war time and fires golden_strike from crown
   );
 });
 
-test('practice match state machine gates every step on real player actions in order', async () => {
-  const { advancePractice, createPracticeProgress } = await import('./practice');
+test('practice match state machine gates every step on real player actions in order', () => {
   let p = createPracticeProgress();
   assert.equal(p.step, 'pan_pad');
 
@@ -637,5 +638,80 @@ test('resetPractice creates a non-real match with generous gold, Red breach, wai
   assert.ok(redKeep.hp >= 80);
 });
 
+test('advancePractice returns the same object reference on redundant camera and selection actions', () => {
+  const initial = createPracticeProgress();
+  const moved = advancePractice(initial, { type: 'camera_moved' });
+  assert.notEqual(moved, initial);
+  assert.equal(advancePractice(moved, { type: 'camera_moved' }), moved);
 
+  const selected = advancePractice(moved, { type: 'pad_selected' });
+  assert.equal(selected.step, 'build_upgrade');
+  assert.equal(advancePractice(selected, { type: 'camera_moved' }), selected);
+  assert.equal(advancePractice(selected, { type: 'pad_selected' }), selected);
+});
+
+test('stepCameraState coasts identically at 30Hz, 60Hz, and 120Hz without braking surges', () => {
+  const limits: CameraLimits = {
+    minDistance: 16,
+    maxDistance: 68,
+    minPolarAngle: 0.28,
+    maxPolarAngle: Math.PI * 0.34,
+    targetBoundX: 17,
+    targetBoundZ: 17,
+    maxHorizRadius: 64,
+    isSoftwareGl: false,
+  };
+
+  const runFor = (fps: number) => {
+    const pose: CameraPose = { targetX: 0, targetY: 0.4, targetZ: 0, theta: 0, phi: 0.7, radius: 44 };
+    const vel: CameraVelocities = { panX: 24, panZ: -12, theta: 1.2, phi: 0, zoom: 18 };
+    const dt = 1 / fps;
+    const steps = Math.round(fps * 0.3);
+    const stepDists: number[] = [];
+    for (let i = 0; i < steps; i++) {
+      const prevX = pose.targetX;
+      stepCameraState(pose, vel, { panX: 0, panZ: 0, dTheta: 0, dPhi: 0, dZoom: 0, dragging: false }, dt, limits);
+      stepDists.push(pose.targetX - prevX);
+    }
+    return { pose, vel, stepDists };
+  };
+
+  const r30 = runFor(30);
+  const r60 = runFor(60);
+  const r120 = runFor(120);
+
+  // Exact analytical exponential integral -> identical travel distance regardless of frame rate!
+  assert.ok(Math.abs(r30.pose.targetX - r60.pose.targetX) < 0.005);
+  assert.ok(Math.abs(r60.pose.targetX - r120.pose.targetX) < 0.005);
+  assert.ok(Math.abs(r30.pose.theta - r120.pose.theta) < 0.005);
+  assert.ok(Math.abs(r30.pose.radius - r120.pose.radius) < 0.005);
+
+  // Strictly monotonic deceleration while coasting (never surging or braking erratically!)
+  for (let i = 1; i < r60.stepDists.length; i++) {
+    assert.ok(r60.stepDists[i] < r60.stepDists[i - 1], `Expected smooth deceleration at step ${i}`);
+  }
+});
+
+test('stepCameraState stops outward velocity cleanly at valley edges and keeps camera above mountains', () => {
+  const limits: CameraLimits = {
+    minDistance: 16,
+    maxDistance: 68,
+    minPolarAngle: 0.28,
+    maxPolarAngle: Math.PI * 0.34,
+    targetBoundX: 17,
+    targetBoundZ: 17,
+    maxHorizRadius: 64,
+    isSoftwareGl: false,
+  };
+  const pose: CameraPose = { targetX: 16.9, targetY: 0.4, targetZ: 16.9, theta: 0.78, phi: 1.06, radius: 68 };
+  const vel: CameraVelocities = { panX: 40, panZ: 40, theta: 0, phi: 2, zoom: 25 };
+
+  stepCameraState(pose, vel, { panX: 0, panZ: 0, dTheta: 0, dPhi: 0, dZoom: 0, dragging: false }, 1 / 60, limits);
+
+  assert.equal(pose.targetX, 17);
+  assert.equal(pose.targetZ, 17);
+  assert.equal(vel.panX, 0, 'Outward pan velocity must zero cleanly against boundary');
+  assert.equal(vel.panZ, 0);
+  assert.equal(vel.zoom, 0);
+});
 
