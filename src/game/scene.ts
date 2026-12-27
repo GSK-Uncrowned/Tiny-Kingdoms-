@@ -448,12 +448,11 @@ export class ToyBoxSceneController {
     const isPortrait = aspect < 0.85;
     if (isPortrait) {
       // Narrow portrait screens bias toward the Blue corner so the entire Keep & pocket fit cleanly
-      const pull = Math.min(1.68, Math.max(1.12, 0.8 / Math.max(0.38, aspect)));
       this.desiredTarget.set(-8.5, 0.4, 8.2);
-      this.desiredCamPos.set(-10.5, 62 * pull, 66 * pull);
+      this.desiredCamPos.set(-9.8, 40, 45.7);
     } else {
       this.desiredTarget.set(-1.5, 0.4, 4.8);
-      this.desiredCamPos.set(-3.5, 56, 68);
+      this.desiredCamPos.set(-3, 43, 47);
     }
     if (immediate) {
       this.camera.position.copy(this.desiredCamPos);
@@ -577,7 +576,6 @@ export class ToyBoxSceneController {
     this.clearGhostPreview();
     this.callbacks.onBuildToolChange?.(null);
     this.sim.readyUp();
-    this.focusOverviewCamera();
     this.pushSnapshot();
   }
 
@@ -1304,6 +1302,9 @@ export class ToyBoxSceneController {
     const rawDt = Math.min((now - this.lastFrameTime) / 1000, 0.05);
     this.lastFrameTime = now;
     const elapsedSec = now / 1000;
+
+    // Limit zoom-out during a match; the menu orbit needs the wider range
+    this.controls.maxDistance = this.appMode === 'title' ? 104 : 75;
 
     if (this.appMode === 'title') {
       // Slow scenic mountain-valley diorama turntable pan framed cleanly above the Play tray
